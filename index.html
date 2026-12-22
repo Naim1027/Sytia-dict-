@@ -178,6 +178,19 @@
       font-size: 0.78rem;
       color: var(--muted);
       margin-top: 4px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .custom-tag {
+      background: #eef2ff;
+      color: #3730a3;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 0.72rem;
+      font-weight: 600;
     }
 
     .badge {
@@ -210,7 +223,9 @@
     .modal {
       background: white;
       width: 100%;
-      max-width: 460px;
+      max-width: 480px;
+      max-height: 92vh;
+      overflow-y: auto;
       border-radius: 14px;
       padding: 24px;
     }
@@ -223,6 +238,19 @@
       border: 1px solid var(--border);
       border-radius: 8px;
       font-size: 0.94rem;
+    }
+
+    .help-text {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    .inline-test-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 6px;
+      flex-wrap: wrap;
     }
 
     .preview-sytia {
@@ -245,7 +273,7 @@
 <div class="container">
   <header>
     <h1>พจนานุกรม ไทย - ไซเทีย (Sytia)</h1>
-    <p>รองรับการโหลดฟอนต์ภาษาไซเทียและฟังเสียง IPA บนหน้าเว็บ</p>
+    <p>รองรับการโหลดฟอนต์ภาษาไซเทียและปรับเสียงเทียบ TTS (AUTO / EN / TH / MS) รายคำได้เอง</p>
   </header>
 
   <div class="font-bar">
@@ -297,7 +325,23 @@
 
     <div class="form-group">
       <label for="ipaInput">สัทอักษร (IPA)</label>
-      <input type="text" id="ipaInput" placeholder="เช่น tɕʰa.ɯ หรือ si.ti.a">
+      <input type="text" id="ipaInput" oninput="syncTtsPlaceholder()" placeholder="เช่น tɕʰa.ɯ หรือ si.ti.a">
+    </div>
+
+    <div class="form-group">
+      <label for="ttsOverrideInput">ข้อความเทียบ TTS (กำหนดเอง — ถ้าไม่ใกล้เคียงให้แก้ตรงนี้)</label>
+      <input type="text" id="ttsOverrideInput" placeholder="ปล่อยว่างเพื่อใช้ค่าที่ถอดจาก IPA อัตโนมัติ">
+      <div class="help-text" id="autoTtsHint">ค่าอัตโนมัติจาก IPA: -</div>
+      <div class="inline-test-row">
+        <select id="ttsLangInput" style="width:auto; padding:6px 10px; font-size:0.85rem;">
+          <option value="auto">โหมดเสียง: อัตโนมัติ</option>
+          <option value="en">โหมดเสียง: อังกฤษ (EN)</option>
+          <option value="th">โหมดเสียง: ไทย (TH)</option>
+          <option value="ms">โหมดเสียง: มลายู (MS)</option>
+        </select>
+        <button type="button" class="btn-speak" onclick="testModalTts()">ทดลองฟัง TTS</button>
+        <button type="button" class="btn-secondary" style="padding:6px 10px; font-size:0.85rem;" onclick="fillAutoTts()">ดึงค่าอัตโนมัติมาแก้</button>
+      </div>
     </div>
 
     <div class="grid-2">
@@ -554,18 +598,35 @@
     ["โทรศัพท์", "คำนาม", "การเรียนและเทคโนโลยี"],
     ["คอมพิวเตอร์", "คำนาม", "การเรียนและเทคโนโลยี"],
     ["ข้อความ", "คำนาม", "การเรียนและเทคโนโลยี"]
-  ].map(([thai, pos, category]) => ({ thai, conlang: "", ipa: "", pos, category, note: "" }));
+  ].map(([thai, pos, category]) => ({
+    thai, conlang: "", ipa: "", ttsOverride: "", ttsLang: "auto", pos, category, note: ""
+  }));
 
   let dictionary = loadDictionary();
   let onlyUntranslated = false;
   let useSytiaFont = true;
   let loadedFontName = '';
   let cachedVoices = [];
+  let sytiaAudioCtx = null;
+
+  function normalizeEntry(item) {
+    return {
+      thai: item?.thai || "",
+      conlang: item?.conlang || "",
+      ipa: item?.ipa || "",
+      ttsOverride: item?.ttsOverride || "",
+      ttsLang: ["auto", "en", "th", "ms"].includes(item?.ttsLang) ? item.ttsLang : "auto",
+      pos: item?.pos || "คำนาม",
+      category: item?.category || "อื่นๆ",
+      note: item?.note || ""
+    };
+  }
 
   function loadDictionary() {
     try {
       const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-      return Array.isArray(parsed) ? parsed : structuredClone(SEED_WORDS);
+      if (!Array.isArray(parsed)) return structuredClone(SEED_WORDS);
+      return parsed.map(normalizeEntry);
     } catch { return structuredClone(SEED_WORDS); }
   }
 
@@ -712,117 +773,201 @@
       .trim();
   }
 
+  function getEffectiveTtsText(item) {
+    if (!item) return '';
+    if (item.ttsOverride && item.ttsOverride.trim()) return item.ttsOverride.trim();
+    if (item.ipa && item.ipa.trim()) return tokensToTtsText(normalizeSytiaIpaDirect(item.ipa)) || item.ipa.trim();
+    return '';
+  }
+
+  function syncTtsPlaceholder() {
+    const ipaVal = document.getElementById('ipaInput').value.trim();
+    const autoText = ipaVal ? (tokensToTtsText(normalizeSytiaIpaDirect(ipaVal)) || ipaVal) : '-';
+    document.getElementById('autoTtsHint').textContent = `ค่าอัตโนมัติจาก IPA: ${autoText}`;
+  }
+
+  function fillAutoTts() {
+    const ipaVal = document.getElementById('ipaInput').value.trim();
+    if (!ipaVal) return alert('กรอก IPA ก่อนครับ');
+    const autoText = tokensToTtsText(normalizeSytiaIpaDirect(ipaVal)) || ipaVal;
+    document.getElementById('ttsOverrideInput').value = autoText;
+  }
+
   function refreshVoices() {
     if ('speechSynthesis' in window) {
       cachedVoices = window.speechSynthesis.getVoices() || [];
     }
   }
 
-  function speakSytiaIpa(index, mode = 'auto') {
-    const item = dictionary[index];
-    if (!item || !item.ipa) return;
+  function findVoiceByPrefixes(prefixes) {
+    for (const prefix of prefixes) {
+      const p = prefix.toLowerCase();
+      const found = cachedVoices.find(v => v.lang && v.lang.toLowerCase().startsWith(p));
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function speakTextWithMode(text, mode = 'auto', ipaForAuto = '') {
+    if (!text) return;
     if (!('speechSynthesis' in window)) {
       alert('อุปกรณ์นี้ไม่รองรับ TTS ครับ');
       return;
     }
 
     refreshVoices();
-    const tokens = normalizeSytiaIpaDirect(item.ipa);
-    const text = tokensToTtsText(tokens) || item.ipa;
+    const tokens = ipaForAuto ? normalizeSytiaIpaDirect(ipaForAuto) : [];
     const hasThaiVowel = tokens.some(t => t.value === 'ɯ' || t.value === 'aɯ' || t.value === 'ɤ');
+    const hasThaiScript = /[\u0E00-\u0E7F]/.test(text);
 
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
 
     let chosen = null;
-    if (mode === 'th' || (mode === 'auto' && hasThaiVowel)) {
-      chosen = cachedVoices.find(v => v.lang && v.lang.toLowerCase().startsWith('th'));
+    let fallbackLang = 'en-US';
+
+    if (mode === 'ms') {
+      chosen = findVoiceByPrefixes(['ms-MY', 'ms-SG', 'ms', 'id-ID', 'id']);
+      fallbackLang = 'ms-MY';
+    } else if (mode === 'th' || (mode === 'auto' && (hasThaiVowel || hasThaiScript))) {
+      chosen = findVoiceByPrefixes(['th-TH', 'th']);
+      fallbackLang = 'th-TH';
+    } else if (mode === 'en') {
+      chosen = findVoiceByPrefixes(['en-US', 'en-GB', 'en']);
+      fallbackLang = 'en-US';
+    } else {
+      chosen = findVoiceByPrefixes(['en-US', 'en-GB', 'en', 'ms-MY', 'ms', 'th-TH', 'th']);
+      fallbackLang = 'en-US';
     }
-    if (!chosen) {
-      chosen =
-        cachedVoices.find(v => v.lang && v.lang.toLowerCase().startsWith('en')) ||
-        cachedVoices.find(v => v.lang && v.lang.toLowerCase().startsWith('th'));
-    }
+
     if (chosen) {
       utter.voice = chosen;
       utter.lang = chosen.lang;
     } else {
-      utter.lang = hasThaiVowel ? 'th-TH' : 'en-US';
+      utter.lang = fallbackLang;
     }
-    utter.rate = 0.85;
+
+    utter.rate = mode === 'ms' ? 0.9 : 0.85;
     window.speechSynthesis.speak(utter);
   }
 
-  function playSytiaSynth(index) {
+  function speakSytiaIpa(index) {
+    const item = dictionary[index];
+    if (!item) return;
+    const text = getEffectiveTtsText(item);
+    if (!text) return;
+    speakTextWithMode(text, item.ttsLang || 'auto', item.ipa || '');
+  }
+
+  function testModalTts() {
+    const overrideVal = document.getElementById('ttsOverrideInput').value.trim();
+    const ipaVal = document.getElementById('ipaInput').value.trim();
+    const mode = document.getElementById('ttsLangInput').value || 'auto';
+    const text = overrideVal || (ipaVal ? (tokensToTtsText(normalizeSytiaIpaDirect(ipaVal)) || ipaVal) : '');
+    if (!text) return alert('กรอก IPA หรือข้อความเทียบ TTS ก่อนครับ');
+    speakTextWithMode(text, mode, ipaVal);
+  }
+
+  async function playSytiaSynth(index) {
     const item = dictionary[index];
     if (!item || !item.ipa) return;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
 
-    const ctx = new AudioCtx();
-    const tokens = normalizeSytiaIpaDirect(item.ipa);
-    let t = ctx.currentTime + 0.03;
+    try {
+      if (!sytiaAudioCtx) sytiaAudioCtx = new AudioCtx();
+      if (sytiaAudioCtx.state === 'suspended') await sytiaAudioCtx.resume();
 
-    const noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 0.2, ctx.sampleRate);
-    const bufData = noiseBuf.getChannelData(0);
-    for (let i = 0; i < bufData.length; i++) bufData[i] = Math.random() * 2 - 1;
+      const ctx = sytiaAudioCtx;
+      const tokens = normalizeSytiaIpaDirect(item.ipa);
+      if (!tokens.length) return;
 
-    const freqMap = {
-      'a': 520, 'aa': 520, 'i': 380, 'ii': 380, 'u': 310, 'uu': 310,
-      'e': 450, 'ɛ': 470, 'ɔ': 390, 'ɯ': 360, 'o': 350, 'ɤ': 420,
-      'iə': 440, 'uə': 340, 'aɯ': 440, 'aj': 480, 'aw': 430,
-      'ɲ': 250, 'ŋ': 165, 'j': 290, 'w': 270, 'l': 330, 'r': 260, 'm': 210, 'n': 230
-    };
+      let t = ctx.currentTime + 0.04;
+      const noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.16), ctx.sampleRate);
+      const bufData = noiseBuf.getChannelData(0);
+      for (let i = 0; i < bufData.length; i++) bufData[i] = Math.random() * 2 - 1;
 
-    for (const tok of tokens) {
-      if (tok.type === 'pause') { t += 0.08; continue; }
-      const v = tok.value;
-      const durScale = tok.long ? 1.65 : 1;
+      const freqMap = {
+        'a': 430, 'aa': 430, 'i': 340, 'ii': 340, 'u': 290, 'uu': 290,
+        'e': 390, 'ɛ': 410, 'ɔ': 360, 'ɯ': 330, 'o': 320, 'ɤ': 370,
+        'iə': 380, 'uə': 310, 'aɯ': 380, 'aj': 410, 'aw': 370,
+        'ɲ': 230, 'ŋ': 155, 'j': 270, 'w': 250, 'l': 300, 'r': 240, 'm': 200, 'n': 220
+      };
 
-      if (freqMap[v]) {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = (v === 'ɲ' || v === 'ŋ' || v === 'm' || v === 'n') ? 'triangle' : 'sine';
-        osc.frequency.setValueAtTime(freqMap[v], t);
-        const dur = 0.13 * durScale;
-        gain.gain.setValueAtTime(0.001, t);
-        gain.gain.exponentialRampToValueAtTime(0.16, t + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
-        osc.connect(gain).connect(ctx.destination);
-        osc.start(t); osc.stop(t + dur + 0.01);
-        t += dur * 0.92;
-      } else if (v === 'tɕʰ' || v === 'kʰ' || v === 'tʰ' || v === 'pʰ') {
-        const src = ctx.createBufferSource();
-        src.buffer = noiseBuf;
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'bandpass';
-        filter.frequency.setValueAtTime(v === 'tɕʰ' ? 3000 : 1900, t);
-        const gain = ctx.createGain();
-        const dur = 0.11 * durScale;
-        gain.gain.setValueAtTime(0.15, t);
-        gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
-        src.connect(filter).connect(gain).connect(ctx.destination);
-        src.start(t); src.stop(t + dur + 0.01);
-        t += dur * 0.9;
-      } else if (v === 'tɕ' || v === 'dʒ' || v === 's' || v === 'z' || v === 'θ' || v === 'ð' || v === 'f' || v === 'v' || v === 'h') {
-        const src = ctx.createBufferSource();
-        src.buffer = noiseBuf;
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'highpass';
-        filter.frequency.setValueAtTime(2200, t);
-        const gain = ctx.createGain();
-        const dur = 0.08 * durScale;
-        gain.gain.setValueAtTime(0.1, t);
-        gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
-        src.connect(filter).connect(gain).connect(ctx.destination);
-        src.start(t); src.stop(t + dur + 0.01);
-        t += dur * 0.9;
-      } else if (v === 'ʔ') {
-        t += 0.04;
-      } else {
-        t += 0.05;
+      for (const tok of tokens) {
+        if (tok.type === 'pause') { t += 0.06; continue; }
+        const v = tok.value;
+        const durScale = tok.long ? 1.45 : 1;
+
+        if (freqMap[v]) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = (v === 'ɲ' || v === 'ŋ' || v === 'm' || v === 'n') ? 'triangle' : 'sine';
+          osc.frequency.setValueAtTime(freqMap[v], t);
+          const dur = 0.075 * durScale;
+          gain.gain.setValueAtTime(0.001, t);
+          gain.gain.exponentialRampToValueAtTime(0.14, t + 0.012);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+          osc.connect(gain).connect(ctx.destination);
+          osc.start(t); osc.stop(t + dur + 0.01);
+
+          const breath = ctx.createBufferSource();
+          breath.buffer = noiseBuf;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(1400, t);
+          const bg = ctx.createGain();
+          bg.gain.setValueAtTime(0.03, t);
+          bg.gain.exponentialRampToValueAtTime(0.001, t + dur);
+          breath.connect(bp).connect(bg).connect(ctx.destination);
+          breath.start(t); breath.stop(t + dur + 0.01);
+
+          t += dur * 0.9;
+        } else if (v === 'tɕʰ' || v === 'kʰ' || v === 'tʰ' || v === 'pʰ') {
+          const src = ctx.createBufferSource();
+          src.buffer = noiseBuf;
+          const filter = ctx.createBiquadFilter();
+          filter.type = 'bandpass';
+          filter.frequency.setValueAtTime(v === 'tɕʰ' ? 3000 : 1900, t);
+          const gain = ctx.createGain();
+          const dur = 0.07 * durScale;
+          gain.gain.setValueAtTime(0.15, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+          src.connect(filter).connect(gain).connect(ctx.destination);
+          src.start(t); src.stop(t + dur + 0.01);
+          t += dur * 0.85;
+        } else if (['p', 't', 'k', 'b', 'd', 'g'].includes(v)) {
+          const src = ctx.createBufferSource();
+          src.buffer = noiseBuf;
+          const filter = ctx.createBiquadFilter();
+          filter.type = 'lowpass';
+          filter.frequency.setValueAtTime(1100, t);
+          const gain = ctx.createGain();
+          gain.gain.setValueAtTime(0.11, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.025);
+          src.connect(filter).connect(gain).connect(ctx.destination);
+          src.start(t); src.stop(t + 0.03);
+          t += 0.03;
+        } else if (v === 'tɕ' || v === 'dʒ' || v === 's' || v === 'z' || v === 'θ' || v === 'ð' || v === 'f' || v === 'v' || v === 'h') {
+          const src = ctx.createBufferSource();
+          src.buffer = noiseBuf;
+          const filter = ctx.createBiquadFilter();
+          filter.type = 'highpass';
+          filter.frequency.setValueAtTime(2200, t);
+          const gain = ctx.createGain();
+          const dur = 0.055 * durScale;
+          gain.gain.setValueAtTime(0.09, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+          src.connect(filter).connect(gain).connect(ctx.destination);
+          src.start(t); src.stop(t + dur + 0.01);
+          t += dur * 0.85;
+        } else if (v === 'ʔ') {
+          t += 0.03;
+        } else {
+          t += 0.04;
+        }
       }
-    }
+    } catch (_) {}
   }
 
   function toggleUntranslated() {
@@ -850,6 +995,7 @@
           item.thai.toLowerCase().includes(query) ||
           (item.conlang && item.conlang.toLowerCase().includes(query)) ||
           (item.ipa && item.ipa.toLowerCase().includes(query)) ||
+          (item.ttsOverride && item.ttsOverride.toLowerCase().includes(query)) ||
           (item.category && item.category.toLowerCase().includes(query));
         return matchesCat && matchesUntranslated && matchesQuery;
       });
@@ -860,7 +1006,10 @@
     listEl.innerHTML = filtered.map(item => {
       const hasTranslation = Boolean(item.conlang && item.conlang.trim());
       const ipaFormatted = formatIpa(item.ipa);
-      const ttsPreview = item.ipa ? tokensToTtsText(normalizeSytiaIpaDirect(item.ipa)) : '';
+      const effectiveTts = getEffectiveTtsText(item);
+      const isCustomTts = Boolean(item.ttsOverride && item.ttsOverride.trim());
+      const langLabel = (item.ttsLang || 'auto').toUpperCase();
+
       return `
         <div class="card ${hasTranslation ? '' : 'untranslated'}">
           <div class="word-info">
@@ -875,12 +1024,19 @@
                 : `<span class="pending-word">ยังไม่ได้ใส่คำแปลภาษาไซเทีย</span>`}
               ${ipaFormatted ? `<span class="ipa-text">${escapeHtml(ipaFormatted)}</span>` : ''}
             </div>
-            ${ttsPreview ? `<div class="ipa-preview">เทียบเสียง TTS: ${escapeHtml(ttsPreview)}</div>` : ''}
+            ${effectiveTts ? `
+              <div class="ipa-preview">
+                เทียบเสียง TTS: ${escapeHtml(effectiveTts)}
+                <span class="custom-tag">${isCustomTts ? 'ปรับเอง' : 'อัตโนมัติ'} · ${langLabel}</span>
+              </div>
+            ` : ''}
             ${item.note ? `<div class="note">${escapeHtml(item.note)}</div>` : ''}
           </div>
           <div class="actions">
+            ${effectiveTts ? `
+              <button class="btn-speak" onclick="speakSytiaIpa(${item.originalIndex})">ฟัง IPA</button>
+            ` : ''}
             ${item.ipa ? `
-              <button class="btn-speak" onclick="speakSytiaIpa(${item.originalIndex}, 'auto')">ฟัง IPA</button>
               <button class="btn-synth" onclick="playSytiaSynth(${item.originalIndex})">Synth</button>
             ` : ''}
             <button class="btn-edit" onclick="editWord(${item.originalIndex})">${hasTranslation ? 'แก้ไข' : 'ใส่คำแปล'}</button>
@@ -899,11 +1055,14 @@
       document.getElementById('thaiInput').value = document.getElementById('searchInput').value.trim();
       document.getElementById('conlangInput').value = '';
       document.getElementById('ipaInput').value = '';
+      document.getElementById('ttsOverrideInput').value = '';
+      document.getElementById('ttsLangInput').value = 'auto';
       document.getElementById('posInput').value = 'คำนาม';
       document.getElementById('catInput').value = 'อื่นๆ';
       document.getElementById('noteInput').value = '';
     }
     updatePreview();
+    syncTtsPlaceholder();
   }
 
   function closeModal() { document.getElementById('modalOverlay').classList.remove('active'); }
@@ -912,14 +1071,16 @@
     const index = parseInt(document.getElementById('editIndex').value, 10);
     const thai = document.getElementById('thaiInput').value.trim();
     if (!thai) return alert('กรุณากรอกคำภาษาไทยครับ');
-    const entry = {
+    const entry = normalizeEntry({
       thai,
       conlang: document.getElementById('conlangInput').value.trim(),
       ipa: document.getElementById('ipaInput').value.trim(),
+      ttsOverride: document.getElementById('ttsOverrideInput').value.trim(),
+      ttsLang: document.getElementById('ttsLangInput').value || 'auto',
       pos: document.getElementById('posInput').value,
       category: document.getElementById('catInput').value,
       note: document.getElementById('noteInput').value.trim()
-    };
+    });
     if (index === -1) dictionary.unshift(entry); else dictionary[index] = entry;
     saveToStorage();
     closeModal();
@@ -932,6 +1093,8 @@
     document.getElementById('thaiInput').value = item.thai;
     document.getElementById('conlangInput').value = item.conlang || '';
     document.getElementById('ipaInput').value = item.ipa || '';
+    document.getElementById('ttsOverrideInput').value = item.ttsOverride || '';
+    document.getElementById('ttsLangInput').value = item.ttsLang || 'auto';
     document.getElementById('posInput').value = item.pos || 'คำนาม';
     document.getElementById('catInput').value = item.category || 'อื่นๆ';
     document.getElementById('noteInput').value = item.note || '';
@@ -980,7 +1143,7 @@
       try {
         const data = JSON.parse(reader.result);
         if (!Array.isArray(data)) throw new Error();
-        dictionary = data;
+        dictionary = data.map(normalizeEntry);
         saveToStorage();
         renderWords();
         alert('นำเข้าเรียบร้อยแล้วครับ');
