@@ -273,7 +273,7 @@
 <div class="container">
   <header>
     <h1>พจนานุกรม ไทย - ไซเทีย (Sytia)</h1>
-    <p>รองรับการโหลดฟอนต์ภาษาไซเทียและปรับเสียงเทียบ TTS (AUTO / EN / TH / MS) รายคำได้เอง</p>
+    <p>รองรับการโหลดฟอนต์ภาษาไซเทียและปรับเสียงเทียบ TTS (AUTO / EN / TH / MS / AR) รายคำได้เอง</p>
   </header>
 
   <div class="font-bar">
@@ -338,6 +338,7 @@
           <option value="en">โหมดเสียง: อังกฤษ (EN)</option>
           <option value="th">โหมดเสียง: ไทย (TH)</option>
           <option value="ms">โหมดเสียง: มลายู (MS)</option>
+          <option value="ar">โหมดเสียง: อาหรับ (AR)</option>
         </select>
         <button type="button" class="btn-speak" onclick="testModalTts()">ทดลองฟัง TTS</button>
         <button type="button" class="btn-secondary" style="padding:6px 10px; font-size:0.85rem;" onclick="fillAutoTts()">ดึงค่าอัตโนมัติมาแก้</button>
@@ -615,7 +616,7 @@
       conlang: item?.conlang || "",
       ipa: item?.ipa || "",
       ttsOverride: item?.ttsOverride || "",
-      ttsLang: ["auto", "en", "th", "ms"].includes(item?.ttsLang) ? item.ttsLang : "auto",
+      ttsLang: ["auto", "en", "th", "ms", "ar"].includes(item?.ttsLang) ? item.ttsLang : "auto",
       pos: item?.pos || "คำนาม",
       category: item?.category || "อื่นๆ",
       note: item?.note || ""
@@ -819,6 +820,7 @@
     const tokens = ipaForAuto ? normalizeSytiaIpaDirect(ipaForAuto) : [];
     const hasThaiVowel = tokens.some(t => t.value === 'ɯ' || t.value === 'aɯ' || t.value === 'ɤ');
     const hasThaiScript = /[\u0E00-\u0E7F]/.test(text);
+    const hasArabicScript = /[\u0600-\u06FF]/.test(text);
 
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
@@ -826,7 +828,10 @@
     let chosen = null;
     let fallbackLang = 'en-US';
 
-    if (mode === 'ms') {
+    if (mode === 'ar' || (mode === 'auto' && hasArabicScript)) {
+      chosen = findVoiceByPrefixes(['ar-SA', 'ar-AE', 'ar-EG', 'ar']);
+      fallbackLang = 'ar-SA';
+    } else if (mode === 'ms') {
       chosen = findVoiceByPrefixes(['ms-MY', 'ms-SG', 'ms', 'id-ID', 'id']);
       fallbackLang = 'ms-MY';
     } else if (mode === 'th' || (mode === 'auto' && (hasThaiVowel || hasThaiScript))) {
@@ -836,7 +841,7 @@
       chosen = findVoiceByPrefixes(['en-US', 'en-GB', 'en']);
       fallbackLang = 'en-US';
     } else {
-      chosen = findVoiceByPrefixes(['en-US', 'en-GB', 'en', 'ms-MY', 'ms', 'th-TH', 'th']);
+      chosen = findVoiceByPrefixes(['en-US', 'en-GB', 'en', 'ms-MY', 'ms', 'ar-SA', 'ar', 'th-TH', 'th']);
       fallbackLang = 'en-US';
     }
 
@@ -847,7 +852,7 @@
       utter.lang = fallbackLang;
     }
 
-    utter.rate = mode === 'ms' ? 0.9 : 0.85;
+    utter.rate = (mode === 'ms' || mode === 'ar') ? 0.9 : 0.85;
     window.speechSynthesis.speak(utter);
   }
 
