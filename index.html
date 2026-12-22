@@ -684,32 +684,44 @@
     return tokens;
   }
 
-  function tokensToTtsText(tokens) {
-    const map = {
-      'tɕʰ': 'ch',
-      'tɕ': 'j',
-      'dʒ': 'j',
-      'tʰ': 't',
-      'pʰ': 'p',
-      'kʰ': 'k',
-      'ð': 'th',
-      'θ': 'th',
-      'ɲ': 'ny',
-      'ŋ': 'ng',
-      'ʔ': '',
-      't': 't', 'd': 'd', 'n': 'n', 'p': 'p', 'v': 'v', 'b': 'b', 'm': 'm',
-      'f': 'f', 's': 's', 'z': 'z', 'k': 'k', 'g': 'g', 'h': 'h', 'l': 'l',
-      'w': 'w', 'j': 'y', 'r': 'r',
-      'a': 'a', 'aa': 'aa', 'i': 'ee', 'ii': 'eee', 'u': 'oo', 'uu': 'ooo',
-      'e': 'ay', 'ɛ': 'ae', 'ɔ': 'or', 'ɯ': 'uh', 'o': 'oh', 'ɤ': 'er',
-      'iə': 'ia', 'uə': 'ua', 'aɯ': 'a uh', 'aj': 'eye', 'aw': 'ow'
+  function isStopCoda(sym) {
+    return ['p', 't', 'k', 'b', 'd', 'g', 'ʔ', 'pʰ', 'tʰ', 'kʰ'].includes(sym);
+  }
+
+  function tokensToSyllableChunks(tokens) {
+    const mapTh = {
+      'tɕʰ': 'ช', 'tɕ': 'จ', 'dʒ': 'จ', 'tʰ': 'ท', 'pʰ': 'พ', 'kʰ': 'ค',
+      'ð': 'ธ', 'θ': 'ธ', 'ɲ': 'ญ', 'ŋ': 'ง', 'ʔ': 'อะ',
+      't': 'ต', 'd': 'ด', 'n': 'น', 'p': 'ป', 'v': 'ว', 'b': 'บ', 'm': 'ม',
+      'f': 'ฟ', 's': 'ซ', 'z': 'ซ', 'k': 'ก', 'g': 'ก', 'h': 'ฮ', 'l': 'ล',
+      'w': 'ว', 'j': 'ย', 'r': 'ร',
+      'a': 'ะ', 'aa': 'า', 'i': 'ิ', 'ii': 'ี', 'u': 'ุ', 'uu': 'ู',
+      'e': 'เ', 'ɛ': 'แ', 'ɔ': 'อ', 'ɯ': 'ึ', 'o': 'โ', 'ɤ': 'เออ',
+      'iə': 'เอีย', 'uə': 'อัว', 'aɯ': 'อะอือ', 'aj': 'ไอ', 'aw': 'เอา'
     };
 
-    return tokens
-      .map(tok => (tok.type === 'pause' ? ' ' : (map[tok.value] ?? '')))
-      .join('')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const chunks = [];
+    let current = [];
+
+    for (const tok of tokens) {
+      if (tok.type === 'pause') {
+        if (current.length) { chunks.push(current); current = []; }
+        continue;
+      }
+      current.push(tok);
+      if (isStopCoda(tok.value) || tok.value === 'h') {
+        chunks.push(current);
+        current = [];
+      }
+    }
+    if (current.length) chunks.push(current);
+
+    return chunks.map(group => {
+      const hasH = group.some(t => t.value === 'h');
+      const hasStop = group.some(t => isStopCoda(t.value));
+      const text = group.map(t => mapTh[t.value] ?? '').join('').trim();
+      return { text, hasH, hasStop };
+    }).filter(c => c.text);
   }
 
   function refreshVoices() {
@@ -728,29 +740,35 @@
 
     refreshVoices();
     const tokens = normalizeSytiaIpaDirect(item.ipa);
-    const text = tokensToTtsText(tokens) || item.ipa;
-    const hasThaiVowel = tokens.some(t => t.value === 'ɯ' || t.value === 'aɯ' || t.value === 'ɤ');
+    const chunks = tokensToSyllableChunks(tokens);
+    if (!chunks.length) return;
 
     window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
 
-    let chosen = null;
-    if (mode === 'th' || (mode === 'auto' && hasThaiVowel)) {
-      chosen = cachedVoices.find(v => v.lang && v.lang.toLowerCase().startsWith('th'));
-    }
-    if (!chosen) {
-      chosen =
-        cachedVoices.find(v => v.lang && v.lang.toLowerCase().startsWith('en')) ||
-        cachedVoices.find(v => v.lang && v.lang.toLowerCase().startsWith('th'));
-    }
-    if (chosen) {
-      utter.voice = chosen;
-      utter.lang = chosen.lang;
-    } else {
-      utter.lang = hasThaiVowel ? 'th-TH' : 'en-US';
-    }
-    utter.rate = 0.85;
-    window.speechSynthesis.speak(utter);
+    const thVoice = cachedVoices.find(v => v.lang && v.lang.toLowerCase().startsWith('th'));
+    const enVoice = cachedVoices.find(v => v.lang && v.lang.toLowerCase().startsWith('en'));
+
+    chunks.forEach((ch, idx) => {
+      const parts = ch.hasH ? [ch.text, 'ฮ่ะ'] : [ch.text];
+      parts.forEach((part, pIdx) => {
+        const utter = new SpeechSynthesisUtterance(part);
+        if (mode === 'en' && enVoice) {
+          utter.voice = enVoice;
+          utter.lang = enVoice.lang;
+        } else if (thVoice) {
+          utter.voice = thVoice;
+          utter.lang = thVoice.lang;
+        } else {
+          utter.lang = 'th-TH';
+        }
+        utter.rate = ch.hasStop ? 1.05 : 0.92;
+        utter.pitch = pIdx > 0 ? 0.9 : 1.0;
+        if (idx === chunks.length - 1 && pIdx === parts.length - 1) {
+          utter.onend = () => {};
+        }
+        window.speechSynthesis.speak(utter);
+      });
+    });
   }
 
   function playSytiaSynth(index) {
@@ -860,7 +878,9 @@
     listEl.innerHTML = filtered.map(item => {
       const hasTranslation = Boolean(item.conlang && item.conlang.trim());
       const ipaFormatted = formatIpa(item.ipa);
-      const ttsPreview = item.ipa ? tokensToTtsText(normalizeSytiaIpaDirect(item.ipa)) : '';
+      const ttsPreview = item.ipa
+        ? tokensToSyllableChunks(normalizeSytiaIpaDirect(item.ipa)).map(c => c.text).join(' ')
+        : '';
       return `
         <div class="card ${hasTranslation ? '' : 'untranslated'}">
           <div class="word-info">
