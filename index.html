@@ -93,6 +93,8 @@
     .btn-secondary { background: #e2e8f0; color: var(--text); }
     .btn-danger { background: #fee2e2; color: var(--danger); padding: 6px 12px; font-size: 0.85rem; }
     .btn-edit { background: #eff6ff; color: var(--primary); padding: 6px 12px; font-size: 0.85rem; }
+    .btn-speak { background: #f0fdf4; color: #15803d; padding: 6px 10px; font-size: 0.85rem; }
+    .btn-synth { background: #eff6ff; color: #1d4ed8; padding: 6px 10px; font-size: 0.85rem; }
     .btn-outline {
       background: white;
       color: var(--text);
@@ -172,6 +174,12 @@
       border-radius: 6px;
     }
 
+    .ipa-preview {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
     .badge {
       display: inline-block;
       background: #f1f5f9;
@@ -185,7 +193,7 @@
 
     .cat-badge { background: #fef3c7; color: #92400e; }
     .note { font-size: 0.88rem; color: var(--muted); margin-top: 4px; }
-    .actions { display: flex; gap: 6px; flex-shrink: 0; }
+    .actions { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
 
     .modal-overlay {
       display: none;
@@ -237,7 +245,7 @@
 <div class="container">
   <header>
     <h1>พจนานุกรม ไทย - ไซเทีย (Sytia)</h1>
-    <p>รองรับการโหลดฟอนต์ภาษาไซเทียเพื่อแสดงผลจริงบนหน้าเว็บ</p>
+    <p>รองรับการโหลดฟอนต์ภาษาไซเทียและฟังเสียง IPA บนหน้าเว็บ</p>
   </header>
 
   <div class="font-bar">
@@ -289,7 +297,7 @@
 
     <div class="form-group">
       <label for="ipaInput">สัทอักษร (IPA)</label>
-      <input type="text" id="ipaInput" placeholder="เช่น si.ti.a">
+      <input type="text" id="ipaInput" placeholder="เช่น tɕʰa.ɯ หรือ si.ti.a">
     </div>
 
     <div class="grid-2">
@@ -552,6 +560,7 @@
   let onlyUntranslated = false;
   let useSytiaFont = true;
   let loadedFontName = '';
+  let cachedVoices = [];
 
   function loadDictionary() {
     try {
@@ -617,6 +626,205 @@
       ? clean : `/${clean}/`;
   }
 
+  function normalizeSytiaIpaDirect(raw) {
+    let s = (raw || '')
+      .replace(/[\/\[\]ˈˌ·͜͡]/g, '')
+      .replace(/Tɕʰ/g, 'tɕʰ')
+      .replace(/\./g, ' ')
+      .trim();
+
+    const thaiVowels = [
+      ['เอีย', 'iə'],
+      ['อัว', 'uə'],
+      ['อะ+อือ', 'aɯ'],
+      ['แอ', 'ɛ'],
+      ['ออ', 'ɔ'],
+      ['อือ', 'ɯ'],
+      ['เออ', 'ɤ'],
+      ['เอ', 'e'],
+      ['โอ', 'o'],
+      ['ไอ', 'aj'],
+      ['เอา', 'aw']
+    ];
+    for (const [th, ipa] of thaiVowels) {
+      s = s.split(th).join(ipa);
+    }
+
+    const tokens = [];
+    const symbols = [
+      'tɕʰ', 'tɕ', 'dʒ', 'tʰ', 'pʰ', 'kʰ',
+      'iə', 'uə', 'aɯ', 'aj', 'aw', 'aa', 'ii', 'uu',
+      'ð', 'θ', 'ɲ', 'ŋ', 'ʔ',
+      't', 'd', 'n', 'p', 'v', 'b', 'm', 'f', 's', 'z', 'k', 'g', 'h', 'l', 'w', 'j', 'r',
+      'a', 'i', 'u', 'e', 'ɛ', 'ɔ', 'ɯ', 'o', 'ɤ'
+    ].sort((a, b) => b.length - a.length);
+
+    let i = 0;
+    const lower = s.toLowerCase();
+    while (i < lower.length) {
+      if (/\s/.test(lower[i])) {
+        tokens.push({ type: 'pause', long: false });
+        i++;
+        continue;
+      }
+      const match = symbols.find(sym => lower.startsWith(sym, i));
+      if (match) {
+        let nextIdx = i + match.length;
+        let isLong = false;
+        if (lower[nextIdx] === 'ː') {
+          isLong = true;
+          nextIdx++;
+        }
+        tokens.push({ type: 'sym', value: match, long: isLong });
+        i = nextIdx;
+      } else {
+        i++;
+      }
+    }
+    return tokens;
+  }
+
+  function tokensToTtsText(tokens) {
+    const map = {
+      'tɕʰ': 'ch',
+      'tɕ': 'j',
+      'dʒ': 'j',
+      'tʰ': 't',
+      'pʰ': 'p',
+      'kʰ': 'k',
+      'ð': 'th',
+      'θ': 'th',
+      'ɲ': 'ny',
+      'ŋ': 'ng',
+      'ʔ': '',
+      't': 't', 'd': 'd', 'n': 'n', 'p': 'p', 'v': 'v', 'b': 'b', 'm': 'm',
+      'f': 'f', 's': 's', 'z': 'z', 'k': 'k', 'g': 'g', 'h': 'h', 'l': 'l',
+      'w': 'w', 'j': 'y', 'r': 'r',
+      'a': 'a', 'aa': 'aa', 'i': 'ee', 'ii': 'eee', 'u': 'oo', 'uu': 'ooo',
+      'e': 'ay', 'ɛ': 'ae', 'ɔ': 'or', 'ɯ': 'uh', 'o': 'oh', 'ɤ': 'er',
+      'iə': 'ia', 'uə': 'ua', 'aɯ': 'a uh', 'aj': 'eye', 'aw': 'ow'
+    };
+
+    return tokens
+      .map(tok => (tok.type === 'pause' ? ' ' : (map[tok.value] ?? '')))
+      .join('')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function refreshVoices() {
+    if ('speechSynthesis' in window) {
+      cachedVoices = window.speechSynthesis.getVoices() || [];
+    }
+  }
+
+  function speakSytiaIpa(index, mode = 'auto') {
+    const item = dictionary[index];
+    if (!item || !item.ipa) return;
+    if (!('speechSynthesis' in window)) {
+      alert('อุปกรณ์นี้ไม่รองรับ TTS ครับ');
+      return;
+    }
+
+    refreshVoices();
+    const tokens = normalizeSytiaIpaDirect(item.ipa);
+    const text = tokensToTtsText(tokens) || item.ipa;
+    const hasThaiVowel = tokens.some(t => t.value === 'ɯ' || t.value === 'aɯ' || t.value === 'ɤ');
+
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+
+    let chosen = null;
+    if (mode === 'th' || (mode === 'auto' && hasThaiVowel)) {
+      chosen = cachedVoices.find(v => v.lang && v.lang.toLowerCase().startsWith('th'));
+    }
+    if (!chosen) {
+      chosen =
+        cachedVoices.find(v => v.lang && v.lang.toLowerCase().startsWith('en')) ||
+        cachedVoices.find(v => v.lang && v.lang.toLowerCase().startsWith('th'));
+    }
+    if (chosen) {
+      utter.voice = chosen;
+      utter.lang = chosen.lang;
+    } else {
+      utter.lang = hasThaiVowel ? 'th-TH' : 'en-US';
+    }
+    utter.rate = 0.85;
+    window.speechSynthesis.speak(utter);
+  }
+
+  function playSytiaSynth(index) {
+    const item = dictionary[index];
+    if (!item || !item.ipa) return;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    const tokens = normalizeSytiaIpaDirect(item.ipa);
+    let t = ctx.currentTime + 0.03;
+
+    const noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 0.2, ctx.sampleRate);
+    const bufData = noiseBuf.getChannelData(0);
+    for (let i = 0; i < bufData.length; i++) bufData[i] = Math.random() * 2 - 1;
+
+    const freqMap = {
+      'a': 520, 'aa': 520, 'i': 380, 'ii': 380, 'u': 310, 'uu': 310,
+      'e': 450, 'ɛ': 470, 'ɔ': 390, 'ɯ': 360, 'o': 350, 'ɤ': 420,
+      'iə': 440, 'uə': 340, 'aɯ': 440, 'aj': 480, 'aw': 430,
+      'ɲ': 250, 'ŋ': 165, 'j': 290, 'w': 270, 'l': 330, 'r': 260, 'm': 210, 'n': 230
+    };
+
+    for (const tok of tokens) {
+      if (tok.type === 'pause') { t += 0.08; continue; }
+      const v = tok.value;
+      const durScale = tok.long ? 1.65 : 1;
+
+      if (freqMap[v]) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = (v === 'ɲ' || v === 'ŋ' || v === 'm' || v === 'n') ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freqMap[v], t);
+        const dur = 0.13 * durScale;
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.exponentialRampToValueAtTime(0.16, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(t); osc.stop(t + dur + 0.01);
+        t += dur * 0.92;
+      } else if (v === 'tɕʰ' || v === 'kʰ' || v === 'tʰ' || v === 'pʰ') {
+        const src = ctx.createBufferSource();
+        src.buffer = noiseBuf;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(v === 'tɕʰ' ? 3000 : 1900, t);
+        const gain = ctx.createGain();
+        const dur = 0.11 * durScale;
+        gain.gain.setValueAtTime(0.15, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        src.connect(filter).connect(gain).connect(ctx.destination);
+        src.start(t); src.stop(t + dur + 0.01);
+        t += dur * 0.9;
+      } else if (v === 'tɕ' || v === 'dʒ' || v === 's' || v === 'z' || v === 'θ' || v === 'ð' || v === 'f' || v === 'v' || v === 'h') {
+        const src = ctx.createBufferSource();
+        src.buffer = noiseBuf;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'highpass';
+        filter.frequency.setValueAtTime(2200, t);
+        const gain = ctx.createGain();
+        const dur = 0.08 * durScale;
+        gain.gain.setValueAtTime(0.1, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        src.connect(filter).connect(gain).connect(ctx.destination);
+        src.start(t); src.stop(t + dur + 0.01);
+        t += dur * 0.9;
+      } else if (v === 'ʔ') {
+        t += 0.04;
+      } else {
+        t += 0.05;
+      }
+    }
+  }
+
   function toggleUntranslated() {
     onlyUntranslated = !onlyUntranslated;
     document.getElementById('onlyUntranslatedBtn').classList.toggle('active', onlyUntranslated);
@@ -652,6 +860,7 @@
     listEl.innerHTML = filtered.map(item => {
       const hasTranslation = Boolean(item.conlang && item.conlang.trim());
       const ipaFormatted = formatIpa(item.ipa);
+      const ttsPreview = item.ipa ? tokensToTtsText(normalizeSytiaIpaDirect(item.ipa)) : '';
       return `
         <div class="card ${hasTranslation ? '' : 'untranslated'}">
           <div class="word-info">
@@ -666,9 +875,14 @@
                 : `<span class="pending-word">ยังไม่ได้ใส่คำแปลภาษาไซเทีย</span>`}
               ${ipaFormatted ? `<span class="ipa-text">${escapeHtml(ipaFormatted)}</span>` : ''}
             </div>
+            ${ttsPreview ? `<div class="ipa-preview">เทียบเสียง TTS: ${escapeHtml(ttsPreview)}</div>` : ''}
             ${item.note ? `<div class="note">${escapeHtml(item.note)}</div>` : ''}
           </div>
           <div class="actions">
+            ${item.ipa ? `
+              <button class="btn-speak" onclick="speakSytiaIpa(${item.originalIndex}, 'auto')">ฟัง IPA</button>
+              <button class="btn-synth" onclick="playSytiaSynth(${item.originalIndex})">Synth</button>
+            ` : ''}
             <button class="btn-edit" onclick="editWord(${item.originalIndex})">${hasTranslation ? 'แก้ไข' : 'ใส่คำแปล'}</button>
             <button class="btn-danger" onclick="deleteWord(${item.originalIndex})">ลบ</button>
           </div>
@@ -788,6 +1002,11 @@
     const div = document.createElement('div');
     div.textContent = text ?? '';
     return div.innerHTML;
+  }
+
+  if ('speechSynthesis' in window) {
+    refreshVoices();
+    window.speechSynthesis.addEventListener('voiceschanged', refreshVoices);
   }
 
   renderWords();
